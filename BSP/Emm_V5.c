@@ -1,11 +1,12 @@
 #include "Emm_V5.h"
 
 /**********************************************************
-***	Emm_V5.0 步进闭环控制例程 (HAL库移植版)
+***	Emm_V5.0 步进闭环控制例程 (HAL库移植版 + 详尽注释版)
 **********************************************************/
 
 /**
   * @brief    将当前位置清零
+  * @param    addr: 电机地址 (1-255, 0为广播地址)
   */
 void Emm_V5_Reset_CurPos_To_Zero(uint8_t addr)
 {
@@ -14,11 +15,12 @@ void Emm_V5_Reset_CurPos_To_Zero(uint8_t addr)
   cmd[1] = 0x0A;                       // 功能码
   cmd[2] = 0x6D;                       // 辅助码
   cmd[3] = 0x6B;                       // 校验字节
-  can_SendCmd(cmd, 4);                 // 这里调用的是我们移植好的 HAL 版 can_SendCmd
+  can_SendCmd(cmd, 4);
 }
 
 /**
   * @brief    解除堵转保护
+  * @param    addr: 电机地址 (1-255, 0为广播地址)
   */
 void Emm_V5_Reset_Clog_Pro(uint8_t addr)
 {
@@ -31,13 +33,15 @@ void Emm_V5_Reset_Clog_Pro(uint8_t addr)
 }
 
 /**
-  * @brief    读取系统参数
+  * @brief    读取系统参数 (通过枚举传入需要读取的项)
+  * @param    addr: 电机地址
+  * @param    s: 系统参数类型枚举 (如 S_VBUS, S_VEL 等)
   */
 void Emm_V5_Read_Sys_Params(uint8_t addr, SysParams_t s)
 {
   uint8_t i = 0;
   uint8_t cmd[16] = {0};
-  
+
   cmd[i] = addr; ++i;
 
   switch(s)
@@ -64,7 +68,24 @@ void Emm_V5_Read_Sys_Params(uint8_t addr, SysParams_t s)
 }
 
 /**
+  * @brief    【新增指令】读取电机实时位置
+  * @param    addr: 电机地址 (1-255，读取指令不要使用0广播地址)
+  * @note     发送后，电机将返回 0x36 功能码所在的帧，需要在 CAN 接收中断里解析。
+  */
+void Emm_V5_Read_Realtime_Pos(uint8_t addr)
+{
+  uint8_t cmd[16] = {0};
+  cmd[0] = addr;
+  cmd[1] = 0x36;
+  cmd[2] = 0x6B;
+  can_SendCmd(cmd, 3);
+}
+
+/**
   * @brief    修改开环/闭环控制模式
+  * @param    addr: 电机地址 (1-255, 0为广播地址)
+  * @param    svF:  是否存储标志 (0: 不存储断电丢失, 1: 存储到 Flash)
+  * @param    ctrl_mode: 控制模式 (1: PUL_OPEN 开环模式, 2: PUL_FOC 闭环模式)
   */
 void Emm_V5_Modify_Ctrl_Mode(uint8_t addr, bool svF, uint8_t ctrl_mode)
 {
@@ -80,6 +101,9 @@ void Emm_V5_Modify_Ctrl_Mode(uint8_t addr, bool svF, uint8_t ctrl_mode)
 
 /**
   * @brief    使能信号控制
+  * @param    addr:  电机地址 (1-255, 0为广播地址)
+  * @param    state: 使能状态 (0: 取消使能, 1: 使能电机)
+  * @param    snF:   多机同步标志 (0: 不启用多机同步/立即执行, 1: 启用多机同步)
   */
 void Emm_V5_En_Control(uint8_t addr, bool state, bool snF)
 {
@@ -94,7 +118,12 @@ void Emm_V5_En_Control(uint8_t addr, bool state, bool snF)
 }
 
 /**
-  * @brief    速度模式
+  * @brief    速度模式控制
+  * @param    addr: 电机地址 (1-255, 0为广播地址)
+  * @param    dir:  旋转方向 (0: CW 顺时针, 1: CCW 逆时针)
+  * @param    vel:  目标转速 (单位: RPM，即转/分钟)
+  * @param    acc:  加速度档位 (0-255 档位，0为不使用加减速曲线直接启动)
+  * @param    snF:  多机同步标志 (0: 立即执行, 1: 启用多机同步，需等待同步指令)
   */
 void Emm_V5_Vel_Control(uint8_t addr, uint8_t dir, uint16_t vel, uint8_t acc, bool snF)
 {
@@ -111,7 +140,14 @@ void Emm_V5_Vel_Control(uint8_t addr, uint8_t dir, uint16_t vel, uint8_t acc, bo
 }
 
 /**
-  * @brief    位置模式
+  * @brief    位置模式控制
+  * @param    addr: 电机地址 (1-255, 0为广播地址)
+  * @param    dir:  旋转方向 (0: CW 顺时针, 1: CCW 逆时针)
+  * @param    vel:  目标转速 (单位: RPM)
+  * @param    acc:  加速度档位 (0-255 档位)
+  * @param    clk:  发送的脉冲数 (电机转动的距离，受驱动器细分影响，例如16细分下3200个脉冲为一圈)
+  * @param    raF:  相对/绝对模式标志 (0: 相对位置模式, 1: 绝对位置模式)
+  * @param    snF:  多机同步标志 (0: 立即执行, 1: 启用多机同步)
   */
 void Emm_V5_Pos_Control(uint8_t addr, uint8_t dir, uint16_t vel, uint8_t acc, uint32_t clk, bool raF, bool snF)
 {
@@ -133,7 +169,9 @@ void Emm_V5_Pos_Control(uint8_t addr, uint8_t dir, uint16_t vel, uint8_t acc, ui
 }
 
 /**
-  * @brief    立即停止
+  * @brief    立即停止 (紧急刹车)
+  * @param    addr: 电机地址 (1-255, 0为广播地址)
+  * @param    snF:  多机同步标志 (0: 立即执行, 1: 启用多机同步)
   */
 void Emm_V5_Stop_Now(uint8_t addr, bool snF)
 {
@@ -147,7 +185,8 @@ void Emm_V5_Stop_Now(uint8_t addr, bool snF)
 }
 
 /**
-  * @brief    多机同步运动
+  * @brief    触发多机同步运动
+  * @param    addr: 电机地址 (通常使用 0x00 广播地址触发总线上所有处于等待同步的电机)
   */
 void Emm_V5_Synchronous_motion(uint8_t addr)
 {
@@ -161,6 +200,8 @@ void Emm_V5_Synchronous_motion(uint8_t addr)
 
 /**
   * @brief    设置单圈回零的零点位置
+  * @param    addr: 电机地址
+  * @param    svF:  是否存储标志 (0: 不存储, 1: 存储)
   */
 void Emm_V5_Origin_Set_O(uint8_t addr, bool svF)
 {
@@ -175,6 +216,16 @@ void Emm_V5_Origin_Set_O(uint8_t addr, bool svF)
 
 /**
   * @brief    修改回零参数
+  * @param    addr:   电机地址
+  * @param    svF:    是否存储标志 (0: 不存储, 1: 存储)
+  * @param    o_mode: 回零模式 (0: 单圈就近, 1: 单圈方向, 2: 多圈无限位碰撞回零, 3: 多圈有限位开关回零)
+  * @param    o_dir:  回零方向 (0: CW 顺时针, 1: CCW 逆时针)
+  * @param    o_vel:  回零速度 (单位: RPM)
+  * @param    o_tm:   回零超时时间 (单位: ms)
+  * @param    sl_vel: 无限位碰撞回零检测转速 (单位: RPM)
+  * @param    sl_ma:  无限位碰撞回零检测电流 (单位: mA)
+  * @param    sl_ms:  无限位碰撞回零检测时间 (单位: ms)
+  * @param    potF:   上电自动触发回零功能标志 (0: 禁用, 1: 使能)
   */
 void Emm_V5_Origin_Modify_Params(uint8_t addr, bool svF, uint8_t o_mode, uint8_t o_dir, uint16_t o_vel, uint32_t o_tm, uint16_t sl_vel, uint16_t sl_ma, uint16_t sl_ms, bool potF)
 {
@@ -204,6 +255,9 @@ void Emm_V5_Origin_Modify_Params(uint8_t addr, bool svF, uint8_t o_mode, uint8_t
 
 /**
   * @brief    触发回零
+  * @param    addr:   电机地址
+  * @param    o_mode: 触发的回零模式 (0: 单圈就近, 1: 单圈方向, 2: 多圈无限位, 3: 多圈有限位)
+  * @param    snF:    多机同步标志 (0: 立即执行, 1: 启用多机同步)
   */
 void Emm_V5_Origin_Trigger_Return(uint8_t addr, uint8_t o_mode, bool snF)
 {
@@ -217,7 +271,8 @@ void Emm_V5_Origin_Trigger_Return(uint8_t addr, uint8_t o_mode, bool snF)
 }
 
 /**
-  * @brief    强制中断并退出回零
+  * @brief    强制中断并退出回零操作
+  * @param    addr: 电机地址
   */
 void Emm_V5_Origin_Interrupt(uint8_t addr)
 {
