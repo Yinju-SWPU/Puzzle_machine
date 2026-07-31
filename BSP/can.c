@@ -1,68 +1,60 @@
 #include "can.h"
 
-extern CAN_HandleTypeDef hcan; 
+extern FDCAN_HandleTypeDef hfdcan1;
 CAN_t can = {0};
 
+/* FDCAN DLC 映射表：解决传统 CAN 的 0~8 数值与 FDCAN 宏定义的转换 */
+const uint32_t FDCAN_DLC_Mapping[9] = {
+    FDCAN_DLC_BYTES_0, FDCAN_DLC_BYTES_1, FDCAN_DLC_BYTES_2, FDCAN_DLC_BYTES_3,
+    FDCAN_DLC_BYTES_4, FDCAN_DLC_BYTES_5, FDCAN_DLC_BYTES_6, FDCAN_DLC_BYTES_7, FDCAN_DLC_BYTES_8
+};
+
 /**
-  * @brief  CAN 发送指令 (严格同步标准库扩展帧逻辑)
-  * @param  cmd: 指令数组 [0]地址, [1]功能码, [2...]数据
-  * @param  len: 指令总长度
+  * @brief  CAN 发送指令 (FDCAN 扩展帧分包逻辑)
   */
 void can_SendCmd(uint8_t *cmd, uint8_t len)
 {
-    uint32_t TxMailbox;
     uint8_t i = 0, j = 0, k = 0, l = 0, packNum = 0;
-
-    // 除去地址(cmd[0])和功能码(cmd[1])后的数据长度
     j = len - 2;
 
-    // 清零发送结构体，防止数据残留
-    can.TxHeader.StdId = 0x00;
-    can.TxHeader.RTR = CAN_RTR_DATA;
-    can.TxHeader.IDE = CAN_ID_EXT; // 关键：使用扩展帧
-    can.TxHeader.TransmitGlobalTime = DISABLE;
+    // 清零发送结构体参数
+    can.TxHeader.IdType = FDCAN_EXTENDED_ID;
+    can.TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+    can.TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    can.TxHeader.BitRateSwitch = FDCAN_BRS_OFF;       // 不使用波特率切换
+    can.TxHeader.FDFormat = FDCAN_CLASSIC_CAN;        // 强制使用经典 CAN 格式 (兼容现有电机)
+    can.TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+    can.TxHeader.MessageMarker = 0;
 
-    // 循环发送，处理分包逻辑
     while(i < j)
     {
-        // 剩余待发送数据个数
         k = j - i;
 
         // 拼接扩展 ID: (地址 << 8) | 包序号
-        can.TxHeader.ExtId = ((uint32_t)cmd[0] << 8) | (uint32_t)packNum;
-        
-        // Data[0] 固定为功能码
-        can.TxData[0] = cmd[1];
+        can.TxHeader.Identifier = ((uint32_t)cmd[0] << 8) | (uint32_t)packNum;
 
-        // 分包逻辑处理
-        if(k < 7) // 剩余数据小于7个字节 (加上功能码共计 < 8字节)
+        can.TxData[0] = cmd[1]; // Data[0] 固定为功能码
+
+        if(k < 7)
         {
-            for(l = 0; l < k; l++, i++) 
-            { 
-                can.TxData[l + 1] = cmd[i + 2]; 
-            } 
-            can.TxHeader.DLC = k + 1;
+            for(l = 0; l < k; l++, i++) { can.TxData[l + 1] = cmd[i + 2]; }
+            can.TxHeader.DataLength = FDCAN_DLC_Mapping[k + 1]; // 使用映射表获取 DLC
         }
-        else // 剩余数据较多，本包发满8个字节 (1个功能码 + 7个数据位)
+        else
         {
-            for(l = 0; l < 7; l++, i++) 
-            { 
-                can.TxData[l + 1] = cmd[i + 2]; 
-            } 
-            can.TxHeader.DLC = 8;
+            for(l = 0; l < 7; l++, i++) { can.TxData[l + 1] = cmd[i + 2]; }
+            can.TxHeader.DataLength = FDCAN_DLC_Mapping[8];
         }
 
-        // 等待邮箱空闲
-        while(HAL_CAN_GetTxMailboxesFreeLevel(&hcan) == 0);
+        // 等待 FDCAN 发送 FIFO 有空余位置
+        while(HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0);
 
-        // 发送数据
-        if (HAL_CAN_AddTxMessage(&hcan, &can.TxHeader, can.TxData, &TxMailbox) != HAL_OK)
+        // 压入发送队列 (FDCAN 专有 API)
+        if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &can.TxHeader, can.TxData) != HAL_OK)
         {
-            // 如果发送失败，通常是总线硬件问题
             Error_Handler();
         }
 
-        // 包序号递增
         ++packNum;
     }
 }

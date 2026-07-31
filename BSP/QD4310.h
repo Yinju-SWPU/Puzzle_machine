@@ -37,13 +37,16 @@ typedef enum {
 } QD4310_Command_t;
 
 // QD4310电机结构体
+// 其他部分保留原样，只需修改 QD4310_t 结构体内的句柄类型
+
+// QD4310电机结构体
 typedef struct {
     bool enabled;
     uint8_t id;
-    float speed;   // 转速，单位rpm
-    float angle;   // 角度，单位弧度
-    float current; // 电流，单位A
-    CAN_HandleTypeDef *hcan;
+    float speed;
+    float angle;
+    float current;
+    FDCAN_HandleTypeDef *hfdcan; // 修改为 FDCAN 句柄
 } QD4310_t;
 
 // 函数声明

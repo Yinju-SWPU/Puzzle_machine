@@ -28,8 +28,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "stdio.h"
-#include "emm_v5.h"
+#include "Emm_V5.h"
 #include "board.h"
+#include "QD4310.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -101,13 +102,41 @@ int main(void)
   /* USER CODE BEGIN 2 */
   board_init();
 
-  //开启can接收
-  if (HAL_CAN_ActivateNotification(&hcan, CAN_IT_RX_FIFO0_MSG_PENDING) != HAL_OK)
+  // 1. 先启动 FDCAN 外设
+  if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK)
   {
     Error_Handler();
   }
-  HAL_CAN_Start(&hcan);
 
+  // 2. 再开启接收中断通知 (RX FIFO0 新消息中断)
+  // 注意：相比传统 CAN，这里需要填入 3 个参数，最后一个参数填 0
+  if (HAL_FDCAN_ActivateNotification(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /* 测试 */
+  /* 张大头步进电机测试 */
+  HAL_Delay(5000);
+  Emm_V5_Pos_Control(1, 0, 1000, 220, 7200, 0, 1);
+  HAL_Delay(1);
+  Emm_V5_Pos_Control(2, 1, 1000, 220, 7200, 0, 1);
+  HAL_Delay(1);
+  Emm_V5_Synchronous_motion(0);
+  HAL_Delay(1);
+  Emm_V5_Pos_Control(3, 0, 1000, 220, 7200, 0, 0);
+
+  /*QD4310电机测试*/
+  HAL_Delay(1000);
+  QD4310_t Motor_4 = {.id = 4, .hfdcan = &hfdcan1};
+  QD4310_t Motor_5 = {.id = 5, .hfdcan = &hfdcan1};
+  QD4310_Enable(&Motor_4);
+  HAL_Delay(1);
+  QD4310_Enable(&Motor_5);
+  HAL_Delay(1);
+  QD4310_SetStepAngle(&Motor_4, 180);
+  HAL_Delay(1);
+  QD4310_SetLowSpeed(&Motor_5, 5);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -168,17 +197,35 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
-// 接收中断回调函数
-void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
+// FDCAN 接收 FIFO0 回调函数
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 {
-  CAN_RxHeaderTypeDef RxHeader;
+  FDCAN_RxHeaderTypeDef RxHeader;
   uint8_t RxData[8];
 
-  if (hcan->Instance == CAN1)
+  // 确认是 FDCAN1 触发的中断
+  if (hfdcan->Instance == FDCAN1)
   {
-    if (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK)
+    // 从 RX FIFO0 提取接收到的消息
+    if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK)
     {
-      // 这里可以处理接收到的数据，例如存入 FIFO 或者直接解析
+      /*
+       * 因为总线上同时存在 QD4310（标准帧）和 Emm_V5步进电机（扩展帧），
+       * 这里可以通过帧类型（IdType）来进行分流处理
+       */
+
+      if (RxHeader.IdType == FDCAN_STANDARD_ID)
+      {
+        // 1. 处理 QD4310 无刷电机的反馈 (标准帧)
+        // 例如：根据 RxHeader.Identifier (如 0x401) 判断是哪个电机
+        // QD4310_Update(&motor1, RxData);
+      }
+      else if (RxHeader.IdType == FDCAN_EXTENDED_ID)
+      {
+        // 2. 处理 Emm_V5 步进电机的反馈 (扩展帧)
+        // 原有逻辑：将接收到的数据拆包存入 fifo
+        // 例如：fifo_enQueue(...);
+      }
     }
   }
 }

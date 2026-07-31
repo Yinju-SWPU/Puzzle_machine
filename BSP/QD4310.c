@@ -27,20 +27,24 @@ static float QD4310_Clamp(float value, float min, float max) {
 void QD4310_SendCommand(QD4310_t *motor, QD4310_Command_t cmd, int16_t value) {
     static uint8_t TxBuffer[3];
     TxBuffer[0] = (uint8_t)cmd;
-    // 将int16_t值拆分为两个字节
     TxBuffer[1] = (uint8_t)(value & 0xFF);
     TxBuffer[2] = (uint8_t)((value >> 8) & 0xFF);
 
-    uint32_t txMailbox = CAN_TX_MAILBOX0;
-    CAN_TxHeaderTypeDef TxHeader;
-    TxHeader.IDE = CAN_ID_STD;
-    TxHeader.RTR = CAN_RTR_DATA;
-    TxHeader.StdId = 0x400 + motor->id;
-    TxHeader.ExtId = 0x400 + motor->id;
-    TxHeader.TransmitGlobalTime = DISABLE;
-    TxHeader.DLC = 3;
-    HAL_CAN_AddTxMessage(motor->hcan, &TxHeader, TxBuffer, &txMailbox);
-    while (HAL_CAN_GetTxMailboxesFreeLevel(motor->hcan) == 0);
+    FDCAN_TxHeaderTypeDef TxHeader = {0};
+    TxHeader.Identifier = 0x400 + motor->id;
+    TxHeader.IdType = FDCAN_STANDARD_ID;
+    TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+    TxHeader.DataLength = FDCAN_DLC_BYTES_3;          // 核心修改
+    TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+    TxHeader.FDFormat = FDCAN_CLASSIC_CAN;            // 退化为经典 CAN 通讯
+    TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+    TxHeader.MessageMarker = 0;
+
+    // 等待 FIFO 空闲
+    while (HAL_FDCAN_GetTxFifoFreeLevel(motor->hfdcan) == 0);
+    // 压入发送队列
+    HAL_FDCAN_AddMessageToTxFifoQ(motor->hfdcan, &TxHeader, TxBuffer);
 }
 
 

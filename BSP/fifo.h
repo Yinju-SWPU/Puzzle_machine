@@ -1,9 +1,10 @@
 #ifndef __FIFO_H
 #define __FIFO_H
 
-/* 针对 STM32F1 系列 HAL 库的头文件 */
-#include "stm32f1xx_hal.h"
+/* 针对 STM32G4 系列 HAL 库的头文件 */
+#include "main.h"
 #include <stdbool.h>
+#include <string.h>
 #include <string.h>
 
 /**********************************************************
