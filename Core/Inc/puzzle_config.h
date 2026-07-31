@@ -5,13 +5,13 @@
 #include "gpio.h"
 
 /* ---------------- 1. 电机速度与加减速配置 ---------------- */
-#define X_AXIS_SPEED        1500  // X轴默认运行速度 (RPM)
-#define Y_AXIS_SPEED        1500  // Y轴默认运行速度 (RPM)
-#define XY_AXIS_ACCEL       15    // XY轴加速度档位 (0-255)
-#define XY_HOMING_SPEED     300   // XY轴回零触碰微动时的慢速 (RPM)
+#define X_AXIS_SPEED        100  // X轴默认运行速度 (RPM)
+#define Y_AXIS_SPEED        100  // Y轴默认运行速度 (RPM)
+#define XY_AXIS_ACCEL       50    // XY轴加速度档位 (0-255)
+#define XY_HOMING_SPEED     10   // XY轴回零触碰微动时的慢速 (RPM)
 
-#define Z_AXIS_DOWN_SPEED   100.0f // Z轴下降速度 (RPM)
-#define Z_AXIS_LIFT_RAD     2.0f   // Z轴抬起固定弧度
+#define Z_AXIS_DOWN_SPEED   -10.0f // Z轴下降速度 (RPM)
+#define Z_AXIS_LIFT_RAD     -6.0f   // Z轴抬起固定弧度
 
 /* ---------------- 2. 机械与脉冲物理映射 ---------------- */
 #define PULLEY_DIAMETER     14.0f  // 皮带轮直径 (mm)

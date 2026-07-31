@@ -119,7 +119,7 @@ int main(void)
   // Emm_V5_Synchronous_motion(0);
   // HAL_Delay(1);
   // Emm_V5_Pos_Control(3, 0, 1000, 220, 7200, 0, 0);
-  //
+  // HAL_Delay(1);
   // /*QD4310电机测试*/
   // HAL_Delay(1000);
   // QD4310_Enable(&Motor_4);
@@ -133,6 +133,15 @@ int main(void)
   // 启动 UART 环形 DMA 接收
   extern uint8_t rx_dma_buf[];
   HAL_UART_Receive_DMA(&huart1, rx_dma_buf, 128); // 开启环形搬运
+
+  HAL_Delay(1);
+  QD4310_Enable(&Motor_4);
+  HAL_Delay(1);
+  QD4310_Enable(&Motor_5);
+
+  uint8_t msg[] = "hello\r\n";
+  HAL_UART_Transmit(&huart1, msg, sizeof(msg) - 1, 100);
+  HAL_UART_Transmit_DMA(&huart1, msg, sizeof(msg) - 1);
   /* USER CODE END 2 */
 
   /* Infinite loop */

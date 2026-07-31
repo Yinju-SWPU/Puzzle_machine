@@ -34,16 +34,21 @@ void QD4310_SendCommand(QD4310_t *motor, QD4310_Command_t cmd, int16_t value) {
     TxHeader.Identifier = 0x400 + motor->id;
     TxHeader.IdType = FDCAN_STANDARD_ID;
     TxHeader.TxFrameType = FDCAN_DATA_FRAME;
-    TxHeader.DataLength = FDCAN_DLC_BYTES_3;          // 核心修改
+    TxHeader.DataLength = FDCAN_DLC_BYTES_3;
     TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
     TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
-    TxHeader.FDFormat = FDCAN_CLASSIC_CAN;            // 退化为经典 CAN 通讯
+    TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
     TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
     TxHeader.MessageMarker = 0;
 
-    // 等待 FIFO 空闲
-    while (HAL_FDCAN_GetTxFifoFreeLevel(motor->hfdcan) == 0);
-    // 压入发送队列
+    // 等待 FIFO 空闲，带超时保护，避免总线异常时卡死整个主循环
+    uint32_t wait_start = HAL_GetTick();
+    while (HAL_FDCAN_GetTxFifoFreeLevel(motor->hfdcan) == 0) {
+        if (HAL_GetTick() - wait_start > 10) {
+            return; // 超时放弃本次发送，避免卡死；如需要可以在这里加错误计数/报警
+        }
+    }
+
     HAL_FDCAN_AddMessageToTxFifoQ(motor->hfdcan, &TxHeader, TxBuffer);
 }
 

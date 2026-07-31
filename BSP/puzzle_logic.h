@@ -26,8 +26,13 @@ typedef enum {
     // 阶段3：回零流程
     STATE_HOMING_START,
     STATE_HOMING_WAIT_XY,
+    STATE_HOMING_BACKOFF,       // 新增：撞开关后退让，脱离限位开关触发状态
+    STATE_HOMING_BACKOFF_WAIT,  // 新增：等待退让到位或开关释放
     STATE_HOMING_Z_DOWN,
-    STATE_HOMING_Z_UP
+    STATE_HOMING_Z_UP,
+
+    // 异常/报警状态
+    STATE_FAULT_TIMEOUT         // 新增：Z轴回零超时等异常情况的报警停机状态
 } PuzzleState_t;
 
 // 跨文件共享的状态与坐标变量声明
