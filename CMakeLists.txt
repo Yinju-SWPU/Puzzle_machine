@@ -37,7 +37,12 @@ add_executable(${CMAKE_PROJECT_NAME}
         BSP/can.c
         BSP/Emm_V5.c
         BSP/fifo.c
-        BSP/QD4310.c)
+        BSP/QD4310.c
+        Core/Inc/puzzle_config.h
+        BSP/puzzle_logic.c
+        BSP/uart_protocol.c
+        BSP/puzzle_logic.h
+        BSP/uart_protocol.h)
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
