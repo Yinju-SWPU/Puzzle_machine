@@ -16,20 +16,10 @@
 #include "uart_protocol.h"
 
 /* ---------------------------------------------------------------------------
- * 以下几个宏建议放到 puzzle_config.h 中统一管理、按实际机构调参。
- * 这里用 #ifndef 兜底，避免 puzzle_config.h 还没加对应定义时无法编译。
+ * 所有动作等待延时(XY移动余量、Z轴磁吸/抬升延时、旋转到位延时、回零退让/超时等)
+ * 统一在 puzzle_config.h 第6节集中管理，本文件不再重复定义或提供兜底默认值——
+ * 如果编译报错说某个 XXX_MS/XXX_MM 宏未定义，去 puzzle_config.h 里补上即可。
  * ------------------------------------------------------------------------- */
-#ifndef HOMING_BACKOFF_MM
-#define HOMING_BACKOFF_MM        3.0f    // 回零撞开关后退让的距离(mm)，需大于开关物理释放行程
-#endif
-
-#ifndef HOMING_BACKOFF_TIMEOUT_MS
-#define HOMING_BACKOFF_TIMEOUT_MS 500u   // 退让超时兜底时间(ms)，防止开关粘连导致卡死在退让等待态
-#endif
-
-#ifndef Z_HOMING_TIMEOUT_MS
-#define Z_HOMING_TIMEOUT_MS       5000u  // Z轴回零超时时间(ms)，超时视为开关故障/机械卡滞，进入报警停机
-#endif
 
 // --- 全局变量定义 ---
 PuzzleState_t sys_state = STATE_HOMING_START;
@@ -41,6 +31,9 @@ float tgt_x = 0, tgt_y = 0;
 
 // 单片机内部记录的电机当前物理坐标
 static float motor_pos_x = 0, motor_pos_y = 0, motor_pos_theta = 0;
+
+// 本次 XY 移动预计需要等待的时间(ms)，取代原来依赖CAN读位置反馈的到位判断
+static uint32_t xy_wait_ms = 0;
 
 // 引入外部电机句柄及到位标志位数组
 extern QD4310_t Motor_4;
@@ -67,32 +60,97 @@ void Send_Finish_Ack_To_Pi(void) {
 }
 
 /**
-  * @brief  【绝对位置模式】控制 X/Y 移动到指定平面坐标
+  * @brief  将数值限制在 [min_v, max_v] 区间内
   */
-static void Move_XY_NonBlocking(float dest_x, float dest_y) {
-    uint8_t dir_x = (dest_x < 0) ? 1 : 0;
-    // X轴副轴（ID2）机械反转逻辑：永远与主轴方向相反
-    uint8_t dir_x_mirror = (dir_x == 0) ? 1 : 0;
+static float Clamp_Float(float value, float min_v, float max_v) {
+    if (value < min_v) return min_v;
+    if (value > max_v) return max_v;
+    return value;
+}
 
-    uint8_t dir_y = (dest_y < 0) ? 1 : 0;
+/**
+  * @brief  按移动距离和电机转速，估算这一段行程大致需要多久(ms)
+  * @note   distance_mm: 需要走的距离(绝对值，正负号不影响结果)
+  *         speed_rpm:   该轴运行速度(RPM)
+  *         换算：圈数 = 距离 / 皮带轮周长；耗时(分钟) = 圈数 / 转速(RPM)
+  *         这里只是匀速理论值，不包含加减速斜坡耗时，所以调用方要在此基础上
+  *         再加 XY_MOVE_TIME_MARGIN_MS 做安全余量。
+  */
+static uint32_t Calc_Axis_Travel_Ms(float distance_mm, uint16_t speed_rpm) {
+    if (speed_rpm == 0) {
+        return 0;
+    }
+    float revolutions = fabsf(distance_mm) / (PULLEY_DIAMETER * PI_CONST);
+    float minutes = revolutions / (float)speed_rpm;
+    return (uint32_t)(minutes * 60000.0f);
+}
 
-    uint32_t abs_pulses_x = (uint32_t)(fabs(dest_x) * PULSES_PER_MM);
-    uint32_t abs_pulses_y = (uint32_t)(fabs(dest_y) * PULSES_PER_MM);
+/**
+  * @brief  【绝对位置模式】控制 X/Y 移动到指定平面坐标 —— 内部核心实现，不做限位
+  * @note   仅供本文件内部调用：正常业务指令走下面带限位的 Move_XY_NonBlocking()；
+  *         回零退让(STATE_HOMING_BACKOFF)需要移动到 0 以外的负坐标才能脱离
+  *         KEY_XL/KEY_YL 开关，这个动作要绕开软件限位，所以单独抽出此函数。
+  *
+  * @attention 电机与软件轴的映射关系（为了和上位机的XY坐标系对齐，已互换）：
+  *            - 逻辑 X 轴（dest_x、X_AXIS_SPEED、X_AXIS_MAX_MM）现在驱动 3 号电机
+  *              （即原来代码里的"Y轴电机"，物理位置完全没动，只是软件里改叫X了）
+  *            - 逻辑 Y 轴（dest_y、Y_AXIS_SPEED、Y_AXIS_MAX_MM）现在驱动 1/2 号电机
+  *              （即原来代码里的"X轴电机"，1号为主轴、2号为反向镜像副轴）
+  *            对应的限位开关也同步互换了语义，见下面 STATE_HOMING_WAIT_XY 里的说明。
+  */
+static void Move_XY_Core(float dest_x, float dest_y) {
+    // dest_y 现在驱动 1/2 号电机（原来的"X轴电机"）
+    uint8_t dir_y_main = (dest_y < 0) ? 1 : 0;
+    // 2号是1号的机械反转副轴：永远与主轴方向相反
+    uint8_t dir_y_mirror = (dir_y_main == 0) ? 1 : 0;
+
+    // dest_x 现在驱动 3 号电机（原来的"Y轴电机"）
+    uint8_t dir_x_main = (dest_x < 0) ? 1 : 0;
+
+    uint32_t abs_pulses_y = (uint32_t)(fabs(dest_y) * PULSES_PER_MM); // 给1/2号电机用
+    uint32_t abs_pulses_x = (uint32_t)(fabs(dest_x) * PULSES_PER_MM); // 给3号电机用
+
+    // 在覆盖 motor_pos_x/y 之前，先按本次实际要走的距离估算所需等待时间，
+    // 取 X、Y 两轴里耗时更长的一个，再加安全余量，供调用方(状态机)据此延时等待。
+    uint32_t t_x = Calc_Axis_Travel_Ms(dest_x - motor_pos_x, X_AXIS_SPEED);
+    uint32_t t_y = Calc_Axis_Travel_Ms(dest_y - motor_pos_y, Y_AXIS_SPEED);
+    uint32_t t_max = (t_x > t_y) ? t_x : t_y;
+    xy_wait_ms = t_max + XY_MOVE_TIME_MARGIN_MS;
+    if (xy_wait_ms < XY_MOVE_TIME_MIN_MS) {
+        xy_wait_ms = XY_MOVE_TIME_MIN_MS;
+    }
 
     emm_motor_reached[1] = emm_motor_reached[2] = emm_motor_reached[3] = 0;
 
     // 加入 1ms 延时保护 CAN 接收端不被冲爆
-    Emm_V5_Pos_Control(1, dir_x, X_AXIS_SPEED, XY_AXIS_ACCEL, abs_pulses_x, 1, 1);
+    // 1/2 号电机现在归逻辑Y轴管，用 dest_y 算出来的方向/脉冲数、Y_AXIS_SPEED
+    Emm_V5_Pos_Control(1, dir_y_main,   Y_AXIS_SPEED, XY_AXIS_ACCEL, abs_pulses_y, 1, 1);
     HAL_Delay(1);
-    Emm_V5_Pos_Control(2, dir_x_mirror, X_AXIS_SPEED, XY_AXIS_ACCEL, abs_pulses_x, 1, 1);
+    Emm_V5_Pos_Control(2, dir_y_mirror, Y_AXIS_SPEED, XY_AXIS_ACCEL, abs_pulses_y, 1, 1);
     HAL_Delay(1);
-    Emm_V5_Pos_Control(3, dir_y, Y_AXIS_SPEED, XY_AXIS_ACCEL, abs_pulses_y, 1, 1);
+    // 3 号电机现在归逻辑X轴管，用 dest_x 算出来的方向/脉冲数、X_AXIS_SPEED
+    Emm_V5_Pos_Control(3, dir_x_main,   X_AXIS_SPEED, XY_AXIS_ACCEL, abs_pulses_x, 1, 1);
     HAL_Delay(1);
 
     Emm_V5_Synchronous_motion(0);
 
     motor_pos_x = dest_x;
     motor_pos_y = dest_y;
+}
+
+/**
+  * @brief  【绝对位置模式】控制 X/Y 移动到指定平面坐标（带软件行程限位）
+  * @note   X/Y 右侧硬件限位开关已拆除，这里在真正下发运动指令前，先用
+  *         X_AXIS_MIN/MAX_MM、Y_AXIS_MIN/MAX_MM 做软件行程限位：目标坐标
+  *         超出范围会被夹到边界值，而不是原样执行，避免越程撞坏机构。
+  *         正常业务指令（STATE_MOVE_TO_CURR / STATE_MOVE_TO_TARGET）
+  *         都走这个函数；回零退让走不带限位的 Move_XY_Core()。
+  */
+static void Move_XY_NonBlocking(float dest_x, float dest_y) {
+    // ---- 软件行程限位（替代已拆除的X/Y右限位开关）----
+    float clamped_x = Clamp_Float(dest_x, X_AXIS_MIN_MM, X_AXIS_MAX_MM);
+    float clamped_y = Clamp_Float(dest_y, Y_AXIS_MIN_MM, Y_AXIS_MAX_MM);
+    Move_XY_Core(clamped_x, clamped_y);
 }
 
 /**
@@ -105,9 +163,12 @@ void Puzzle_Task_Run(void)
     // STATE_HOMING_BACKOFF/STATE_HOMING_BACKOFF_WAIT)才是有效的；
     // 如果回零后开关仍处于持续触发状态，这里会在电机刚收到运动指令的
     // 下一次循环里就立刻把它急停掉，表现为"电机不动"。
+    //
+    // KEY_XR / KEY_YR 对应的右侧限位开关硬件已拆除，不再作为急停触发源，
+    // 右侧越程改由 Move_XY_NonBlocking() 里的软件限位(X/Y_AXIS_MAX_MM)防护，
+    // 这里只保留左侧回零基准开关(KEY_XL/KEY_YL)的碰撞急停。
     if (sys_state == STATE_WAIT_CURR_ARRIVE || sys_state == STATE_WAIT_TARGET_ARRIVE) {
-        if (IS_KEY_XL_TRIGGERED() || IS_KEY_XR_TRIGGERED() ||
-            IS_KEY_YL_TRIGGERED() || IS_KEY_YR_TRIGGERED()) {
+        if (IS_KEY_XL_TRIGGERED() || IS_KEY_YL_TRIGGERED()) {
 
             Emm_V5_Stop_Now(1, 0);
             HAL_Delay(1);
@@ -135,15 +196,8 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_WAIT_CURR_ARRIVE:
-            if (HAL_GetTick() - state_tick > 20) {
-                state_tick = HAL_GetTick();
-                Emm_V5_Read_Sys_Params(1, S_FLAG);
-                HAL_Delay(1);
-                Emm_V5_Read_Sys_Params(3, S_FLAG);
-                // TODO: X轴副轴(2号电机)目前未参与到位判断，若两台X轴电机因负载
-                // 不均出现异步/掉步风险，建议一并读取并校验 emm_motor_reached[2]。
-            }
-            if (emm_motor_reached[1] && emm_motor_reached[3]) {
+            // 不再读取电机位置反馈判断到位，改为按估算耗时(xy_wait_ms)纯延时等待
+            if (HAL_GetTick() - state_tick >= xy_wait_ms) {
                 sys_state = STATE_Z_DOWN_CATCH;
             }
             break;
@@ -163,7 +217,7 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_Z_UP_CATCH:
-            if (HAL_GetTick() - state_tick > 100) {
+            if (HAL_GetTick() - state_tick > Z_MAGNET_ON_SETTLE_MS) {
                 QD4310_SetStepAngle(&Motor_4, Z_AXIS_LIFT_RAD);
                 state_tick = HAL_GetTick();
                 sys_state = STATE_WAIT_Z_UP_CATCH;
@@ -171,33 +225,39 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_WAIT_Z_UP_CATCH:
-            if (HAL_GetTick() - state_tick > 300) {
-                sys_state = STATE_ROTATE_AND_MOVE_TARGET;
+            if (HAL_GetTick() - state_tick > Z_AXIS_LIFT_TRAVEL_MS) {
+                sys_state = STATE_ROTATE_TO_TARGET;
             }
             break;
 
-        case STATE_ROTATE_AND_MOVE_TARGET: {
-            float delta_theta = cur_theta - motor_pos_theta;
-            QD4310_SetStepAngle(&Motor_5, delta_theta);
-            motor_pos_theta = cur_theta;
+        case STATE_ROTATE_TO_TARGET:
+            {
+                float delta_theta = cur_theta - motor_pos_theta;
+                QD4310_SetStepAngle(&Motor_5, delta_theta);
+                motor_pos_theta = cur_theta;
+            }
+            state_tick = HAL_GetTick();
+            sys_state = STATE_WAIT_ROTATE_ARRIVE;
+            break;
 
+        case STATE_WAIT_ROTATE_ARRIVE:
+            // 纯延时等待旋转轴到位，等到位后再移动XY，避免"边转边移"造成的摆动
+            if (HAL_GetTick() - state_tick > ROTATE_SETTLE_MS) {
+                sys_state = STATE_MOVE_TO_TARGET;
+            }
+            break;
+
+        case STATE_MOVE_TO_TARGET:
             // 与 Move_XY_NonBlocking 内部风格保持一致，加 1ms 延时保护 CAN 接收端
             HAL_Delay(1);
-
             Move_XY_NonBlocking(tgt_x, tgt_y);
             state_tick = HAL_GetTick();
             sys_state = STATE_WAIT_TARGET_ARRIVE;
             break;
-        }
 
         case STATE_WAIT_TARGET_ARRIVE:
-            if (HAL_GetTick() - state_tick > 20) {
-                state_tick = HAL_GetTick();
-                Emm_V5_Read_Sys_Params(1, S_FLAG);
-                HAL_Delay(1);
-                Emm_V5_Read_Sys_Params(3, S_FLAG);
-            }
-            if (emm_motor_reached[1] && emm_motor_reached[3]) {
+            // 不再读取电机位置反馈判断到位，改为按估算耗时(xy_wait_ms)纯延时等待
+            if (HAL_GetTick() - state_tick >= xy_wait_ms) {
                 sys_state = STATE_Z_DOWN_RELEASE;
             }
             break;
@@ -217,7 +277,7 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_Z_UP_RELEASE:
-            if (HAL_GetTick() - state_tick > 100) {
+            if (HAL_GetTick() - state_tick > Z_MAGNET_OFF_SETTLE_MS) {
                 QD4310_SetStepAngle(&Motor_4, Z_AXIS_LIFT_RAD);
                 state_tick = HAL_GetTick();
                 sys_state = STATE_WAIT_Z_UP_RELEASE;
@@ -225,7 +285,7 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_WAIT_Z_UP_RELEASE:
-            if (HAL_GetTick() - state_tick > 300) {
+            if (HAL_GetTick() - state_tick > Z_AXIS_LIFT_TRAVEL_MS) {
                 Send_Finish_Ack_To_Pi();
                 sys_state = STATE_IDLE;
             }
@@ -236,10 +296,12 @@ void Puzzle_Task_Run(void)
             x_homed = 0;
             y_homed = 0;
 
-            // X轴的 1 号与 2 号必须反转，同时加入 1ms 延时
-            Emm_V5_Vel_Control(1, 0, XY_HOMING_SPEED, XY_AXIS_ACCEL, 1);
+            // 1/2 号电机(现为逻辑Y轴)必须反转，3号电机(现为逻辑X轴)，同时加入 1ms 延时
+            // 注意：这里是直接按电机编号发送速度指令，不经过 Move_XY_Core()，
+            // 所以方向位仍然是电机物理编号对应的原始方向，不受XY轴互换影响。
+            Emm_V5_Vel_Control(1, 1, XY_HOMING_SPEED, XY_AXIS_ACCEL, 1);
             HAL_Delay(1);
-            Emm_V5_Vel_Control(2, 1, XY_HOMING_SPEED, XY_AXIS_ACCEL, 1);
+            Emm_V5_Vel_Control(2, 0, XY_HOMING_SPEED, XY_AXIS_ACCEL, 1);
             HAL_Delay(1);
             Emm_V5_Vel_Control(3, 1, XY_HOMING_SPEED, XY_AXIS_ACCEL, 1);
             HAL_Delay(1);
@@ -249,15 +311,20 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_HOMING_WAIT_XY:
-            if (!x_homed && IS_KEY_XL_TRIGGERED()) {
+            // KEY_XL 物理装在 1/2 号电机所在的机械轴上，该机械轴现在对应
+            // 软件里的【Y轴】(见 Move_XY_Core 的电机映射说明)，所以触发后
+            // 置的是 y_homed，而不是原来的 x_homed。
+            if (!y_homed && IS_KEY_XL_TRIGGERED()) {
                 Emm_V5_Stop_Now(1, 0);
                 HAL_Delay(1);
                 Emm_V5_Stop_Now(2, 0);
-                x_homed = 1;
-            }
-            if (!y_homed && IS_KEY_YR_TRIGGERED()) {
-                Emm_V5_Stop_Now(3, 0);
                 y_homed = 1;
+            }
+            // KEY_YL 物理装在 3 号电机所在的机械轴上，该机械轴现在对应
+            // 软件里的【X轴】，所以触发后置的是 x_homed。
+            if (!x_homed && IS_KEY_YL_TRIGGERED()) {
+                Emm_V5_Stop_Now(3, 0);
+                x_homed = 1;
             }
 
             if (x_homed && y_homed) {
@@ -277,19 +344,23 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_HOMING_BACKOFF:
-            // 退让方向与撞开关时的方向相反：
-            // X轴回零用 dir=0(对应 dest_x>=0)撞上 KEY_XL，故退让给负值(dir=1)反向离开；
-            // Y轴回零用 dir=1(对应 dest_y<0)撞上 KEY_YR，故退让给正值(dir=0)反向离开。
-            // 若实际装机后发现退让方向反了(比如退让后开关反而触发得更狠)，
-            // 把下面两个符号对调即可。
-            Move_XY_NonBlocking(-HOMING_BACKOFF_MM, +HOMING_BACKOFF_MM);
+            // 退让方向推导(退让 = 反转撞开关时的方向)：
+            // - 1/2号电机(逻辑Y轴)回零时 dir=1(主轴1号)，对应 dest_y<0；
+            //   反转需要 dir=0，即 dest_y>=0，所以退让给 dest_y = +HOMING_BACKOFF_MM
+            // - 3号电机(逻辑X轴)回零时 dir=1，对应 dest_x<0；
+            //   反转需要 dir=0，即 dest_x>=0，所以退让给 dest_x = +HOMING_BACKOFF_MM
+            // 如果实测发现退让方向反了(比如退让后开关反而触发得更狠)，
+            // 把对应符号改成负值即可。
+            // 注意：这里用不带限位的 Move_XY_Core()，因为退让目标是负坐标场景下
+            // 会被 Move_XY_NonBlocking() 里的 X/Y_AXIS_MIN_MM=0 夹到0、导致退让失效。
+            Move_XY_Core(+HOMING_BACKOFF_MM, +HOMING_BACKOFF_MM);
             state_tick = HAL_GetTick();
             sys_state = STATE_HOMING_BACKOFF_WAIT;
             break;
 
         case STATE_HOMING_BACKOFF_WAIT:
             // 用"开关已释放"作为主要判据，超时作为兜底(防止开关粘连/接线问题导致死等)
-            if ((!IS_KEY_XL_TRIGGERED() && !IS_KEY_YR_TRIGGERED())
+            if ((!IS_KEY_XL_TRIGGERED() && !IS_KEY_YL_TRIGGERED())
                  || (HAL_GetTick() - state_tick > HOMING_BACKOFF_TIMEOUT_MS)) {
 
                 // 退让完成后，在这个"安全脱离开关"的位置重新清零坐标系。
@@ -327,7 +398,7 @@ void Puzzle_Task_Run(void)
             break;
 
         case STATE_HOMING_Z_UP:
-            if (HAL_GetTick() - state_tick > 100) {
+            if (HAL_GetTick() - state_tick > Z_AXIS_HOMING_LIFT_TRAVEL_MS) {
                 QD4310_SetStepAngle(&Motor_4, Z_AXIS_LIFT_RAD);
                 sys_state = STATE_IDLE;
             }
