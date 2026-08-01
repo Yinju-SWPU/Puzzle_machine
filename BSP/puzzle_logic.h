@@ -44,5 +44,6 @@ extern float cur_x, cur_y, cur_theta, tgt_x, tgt_y;
 // 函数声明
 void Puzzle_Task_Run(void);
 void Send_Finish_Ack_To_Pi(void);
+void Send_Homing_Done_To_Pi(void);
 
 #endif

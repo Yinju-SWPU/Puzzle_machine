@@ -31,7 +31,7 @@
 
 // 电磁铁继电器 (假设绑定在 PA0，请根据实际接线引脚修改)
 #define RELAY_GPIO_PORT       GPIOC
-#define RELAY_PIN             GPIO_PIN_2
+#define RELAY_PIN             GPIO_PIN_3
 #define RELAY_ON()            HAL_GPIO_WritePin(RELAY_GPIO_PORT, RELAY_PIN, GPIO_PIN_SET)
 #define RELAY_OFF()           HAL_GPIO_WritePin(RELAY_GPIO_PORT, RELAY_PIN, GPIO_PIN_RESET)
 
@@ -39,6 +39,7 @@
 #define CMD_START_RUN       0x06
 #define CMD_FINISH_ACK      0x07
 #define CMD_GO_HOME         0x08
+#define CMD_HOMING_DONE      0x09  // 下位机->上位机：回零流程完成上报，数据结构同CMD_FINISH_ACK/CMD_GO_HOME(无payload)
 
 /* ---------------- 5. XY轴软件行程限位 ----------------
  * X/Y 轴右侧硬件限位开关已拆除，靠软件限位代替，防止越程撞坏机构。

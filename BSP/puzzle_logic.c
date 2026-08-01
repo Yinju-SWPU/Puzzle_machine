@@ -62,6 +62,22 @@ void Send_Finish_Ack_To_Pi(void) {
 }
 
 /**
+  * @brief  向树莓派发送回零完成的应答包
+  * @note   数据结构和 Send_Finish_Ack_To_Pi() 完全一样，只是命令控制字换成
+  *         CMD_HOMING_DONE(0x09)。结构：AA 55 01 09 CRC_L CRC_H 0D 0A
+  */
+void Send_Homing_Done_To_Pi(void) {
+    static uint8_t tx_buf[8] = {0xAA, 0x55, 0x01, CMD_HOMING_DONE, 0x00, 0x00, 0x0D, 0x0A};
+
+    uint16_t crc = Calculate_CRC16(tx_buf, 4);
+
+    tx_buf[4] = crc & 0xFF;
+    tx_buf[5] = (crc >> 8) & 0xFF;
+
+    HAL_UART_Transmit_DMA(&huart1, tx_buf, 8);
+}
+
+/**
   * @brief  将数值限制在 [min_v, max_v] 区间内
   */
 static float Clamp_Float(float value, float min_v, float max_v) {
@@ -410,6 +426,7 @@ void Puzzle_Task_Run(void)
         case STATE_HOMING_Z_UP:
             if (HAL_GetTick() - state_tick > Z_AXIS_HOMING_LIFT_TRAVEL_MS) {
                 QD4310_SetStepAngle(&Motor_4, Z_AXIS_LIFT_RAD);
+                Send_Homing_Done_To_Pi(); // 回零流程全部完成，上报给上位机
                 sys_state = STATE_IDLE;
             }
             break;
