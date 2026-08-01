@@ -30,7 +30,9 @@ float cur_x = 0, cur_y = 0, cur_theta = 0;
 float tgt_x = 0, tgt_y = 0;
 
 // 单片机内部记录的电机当前物理坐标
-static float motor_pos_x = 0, motor_pos_y = 0, motor_pos_theta = 0;
+// 注：不再需要 motor_pos_theta 了——旋转轴现在直接按QD4310原生的"相对步进"
+// 语义使用，不再维护一个软件侧的绝对角度状态，见 STATE_ROTATE_TO_TARGET。
+static float motor_pos_x = 0, motor_pos_y = 0;
 
 // 本次 XY 移动预计需要等待的时间(ms)，取代原来依赖CAN读位置反馈的到位判断
 static uint32_t xy_wait_ms = 0;
@@ -232,9 +234,17 @@ void Puzzle_Task_Run(void)
 
         case STATE_ROTATE_TO_TARGET:
             {
-                float delta_theta = cur_theta - motor_pos_theta;
-                QD4310_SetStepAngle(&Motor_5, delta_theta);
-                motor_pos_theta = cur_theta;
+                // QD4310_SetStepAngle() 走的是 QD4310_CMD_STEP_ANGLE(步进/相对
+                // 指令)：每次调用都是"在当前角度基础上再转 step_angle 这么多"，
+                // 不是绝对角度。上位机下发的 cur_theta 就是这次想要转动的增量
+                // (单位：度)，这里只需要转成弧度后原样传给QD4310——之前多做了
+                // 一次"cur_theta - 上次角度"的差值计算，等于把相对指令硬套成
+                // 绝对角度模拟，结果当上位机连续两次发相同角度值时(想要的是
+                // "再转一次")，差值算出来是0，电机就不转了，这正是你遇到的问题。
+                // ⚠️ 上位机的角度正负方向定义和电机实际转动方向刚好相反，
+                // 这里取反一下：上位机发+60°，电机应该转-60°(反向)。
+                float delta_theta_rad = -cur_theta * PI_CONST / 180.0f;
+                QD4310_SetStepAngle(&Motor_5, delta_theta_rad);
             }
             state_tick = HAL_GetTick();
             sys_state = STATE_WAIT_ROTATE_ARRIVE;
