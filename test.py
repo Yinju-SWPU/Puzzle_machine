@@ -239,7 +239,7 @@ def main():
                 send_and_log(ser, frame)
 
             elif choice == '2':
-                frame = build_start_run_frame(210.0, 300.0, 60.0, 15.0, 15.0)
+                frame = build_start_run_frame(210.0, 300.0, 90.0, 15.0, 15.0)
                 send_and_log(ser, frame)
 
             elif choice == '3':

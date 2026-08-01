@@ -31,7 +31,7 @@
 
 // 电磁铁继电器 (假设绑定在 PA0，请根据实际接线引脚修改)
 #define RELAY_GPIO_PORT       GPIOC
-#define RELAY_PIN             GPIO_PIN_2·
+#define RELAY_PIN             GPIO_PIN_2
 #define RELAY_ON()            HAL_GPIO_WritePin(RELAY_GPIO_PORT, RELAY_PIN, GPIO_PIN_SET)
 #define RELAY_OFF()           HAL_GPIO_WritePin(RELAY_GPIO_PORT, RELAY_PIN, GPIO_PIN_RESET)
 
