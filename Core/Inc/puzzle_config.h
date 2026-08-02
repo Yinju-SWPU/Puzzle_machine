@@ -14,8 +14,8 @@
 #define XY_AXIS_ACCEL       50    // XY轴加速度档位 (0-255)
 #define XY_HOMING_SPEED     50   // XY轴回零触碰微动时的慢速 (RPM)
 
-#define Z_AXIS_DOWN_SPEED   -15.0f // Z轴下降速度 (RPM)
-#define Z_AXIS_LIFT_RAD     -6.0f   // Z轴抬起固定弧度
+#define Z_AXIS_DOWN_SPEED   (-30.0f) // Z轴下降速度 (RPM)
+#define Z_AXIS_LIFT_RAD     (-6.0f)   // Z轴抬起固定弧度
 
 /* ---------------- 2. 机械与脉冲物理映射 ---------------- */
 #define PULLEY_DIAMETER     14.0f  // 皮带轮直径 (mm)
@@ -29,11 +29,9 @@
 #define IS_KEY_XL_TRIGGERED() (HAL_GPIO_ReadPin(KEY_XL_GPIO_Port, KEY_XL_Pin) == GPIO_PIN_RESET)
 #define IS_KEY_YL_TRIGGERED() (HAL_GPIO_ReadPin(KEY_YL_GPIO_Port, KEY_YL_Pin) == GPIO_PIN_RESET)
 
-// 电磁铁继电器 (假设绑定在 PA0，请根据实际接线引脚修改)
-#define RELAY_GPIO_PORT       GPIOC
-#define RELAY_PIN             GPIO_PIN_3
-#define RELAY_ON()            HAL_GPIO_WritePin(RELAY_GPIO_PORT, RELAY_PIN, GPIO_PIN_SET)
-#define RELAY_OFF()           HAL_GPIO_WritePin(RELAY_GPIO_PORT, RELAY_PIN, GPIO_PIN_RESET)
+// 电磁铁继电器 控制宏定义，RELAY_ON() 吸合，RELAY_OFF() 断开
+#define RELAY_ON()            HAL_GPIO_WritePin(RELAY_GPIO_Port, RELAY_Pin, GPIO_PIN_SET)
+#define RELAY_OFF()           HAL_GPIO_WritePin(RELAY_GPIO_Port, RELAY_Pin, GPIO_PIN_RESET)
 
 /* ---------------- 4. 串口协议控制字 ---------------- */
 #define CMD_START_RUN       0x06
